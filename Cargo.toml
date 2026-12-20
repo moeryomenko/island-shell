@@ -1,0 +1,41 @@
+[package]
+name = "island-shell"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+description = "A native Wayland glass island for the Linux desktop"
+
+[dependencies]
+anyhow = "1.0"
+bytemuck = { version = "1.25", features = ["derive"] }
+cairo-rs = { version = "0.22", default-features = false }
+chrono = { version = "0.4", features = ["unstable-locales"] }
+chrono-tz = "0.10.4"
+ical = "0.11.0"
+rrule = "0.14.0"
+clap = { version = "4.6", features = ["derive"] }
+dbus = "0.9"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+libc = "0.2"
+notify = "8.2"
+pango = "0.22"
+percent-encoding = "2.3"
+rustix = { version = "1.1", features = ["fs", "process"] }
+pollster = "0.4"
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+signal-hook = "0.4"
+toml = "1.2"
+unicode-segmentation = "1.13"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "gles", "wgsl"] }
+xkbcommon = "0.9.0"
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3.27"
+dbus-crossroads = "0.5.3"
+naga = { version = "31.0.1", features = ["wgsl-in"] }
