@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Starts an isolated compositor backed only by virtual outputs.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+app="$(realpath "${CARGO_TARGET_DIR:-target}/release/island-shell")"
+out="${1:-artifacts/wayland-headless}"
+idle="${2:-2}"
+[[ "$idle" =~ ^[0-9]+$ ]]
+mkdir -p "$out"
+out="$(realpath "$out")"
+temp="$(mktemp -d)"
+sway_pid=
+app_pid=
+cleanup() {
+    if [[ -n "$app_pid" ]]; then kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true; fi
+    if [[ -n "$sway_pid" ]]; then kill "$sway_pid" 2>/dev/null || true; wait "$sway_pid" 2>/dev/null || true; fi
+    rm -rf -- "$temp"
+}
+trap cleanup EXIT
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK WLR_DRM_DEVICES XDG_SESSION_ID
+unset HYPRLAND_INSTANCE_SIGNATURE
+export XDG_RUNTIME_DIR="$temp"
+export XDG_CONFIG_HOME="$temp/config"
+export XDG_CACHE_HOME="$temp/cache"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$temp/no-session-bus"
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$temp/no-system-bus"
+export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=2 WLR_LIBINPUT_NO_DEVICES=1
+export WLR_RENDERER=gles2
+export WGPU_BACKEND=vulkan
+
+printf 'xwayland disable\nswaybg_command -\n' > "$temp/sway.conf"
+sway -c "$temp/sway.conf" > "$out/sway.log" 2>&1 &
+sway_pid=$!
+ipc=
+display=
+for ((tries=0; tries<120; tries++)); do
+    shopt -s nullglob
+    sockets=("$temp"/sway-ipc.*.sock)
+    displays=("$temp"/wayland-[0-9])
+    shopt -u nullglob
+    if (( ${#sockets[@]} && ${#displays[@]} )); then ipc="${sockets[0]}"; display="${displays[0]##*/}"; break; fi
+    if ! kill -0 "$sway_pid" 2>/dev/null; then cat "$out/sway.log" >&2; exit 1; fi
+    sleep 0.05
+done
+[[ -S "$ipc" && -S "$temp/$display" ]]
+ipc_cmd() { swaymsg -s "$ipc" "$@"; }
+
+read -r first second < <(ipc_cmd -t get_outputs -r | python3 -c \
+    'import json,sys; print(*sorted(o["name"] for o in json.load(sys.stdin) if o["active"]))')
+[[ "$first" == HEADLESS-* && "$second" == HEADLESS-* ]]
+ipc_cmd output "$first" scale 1.25 > "$out/output.log"
+ipc_cmd output "$second" scale 2 >> "$out/output.log"
+printf '[island]\noutput = "%s"\n' "$first" > "$temp/island.toml"
+
+started_ms="$(date +%s%3N)"
+WAYLAND_DISPLAY="$display" WAYLAND_DEBUG=client "$app" --fixture-wayland --diagnostics \
+    --config "$temp/island.toml" > "$out/island.log" 2>&1 &
+app_pid=$!
+wait_for() {
+    local pattern="$1"
+    for ((tries=0; tries<100; tries++)); do
+        if grep -Eq -- "$pattern" "$out/island.log"; then return 0; fi
+        if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
+        sleep 0.06
+    done
+    tail -n 55 "$out/island.log" >&2
+    return 1
+}
+wait_for "output=$first alpha=premultiplied .*scale=1\.25"
+wait_for 'wl_surface[@#].*\.frame\('
+wait_for 'wl_surface[@#].*\.attach\(wl_buffer'
+printf 'First attached buffer observed after at most %s ms\n' "$(( $(date +%s%3N) - started_ms ))" | tee "$out/startup.log"
+grep -q '\.ack_configure(' "$out/island.log"
+grep -q '\.set_input_region(' "$out/island.log"
+[[ "$(grep -c '\.get_layer_surface(' "$out/island.log")" == 1 ]]
+if grep -q '\.get_toplevel(' "$out/island.log"; then exit 1; fi
+
+if (( idle > 0 )); then
+    snapshot() {
+        python3 - "$app_pid" "$out/island.log" <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+proc = Path("/proc") / sys.argv[1]
+stats = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+status = (proc / "status").read_text()
+def count(key, source):
+    match = re.search(rf"^{key}:\s+(\d+)", source, re.M)
+    return int(match[1]) if match else None
+try:
+    pss = count("Pss", (proc / "smaps_rollup").read_text())
+except OSError:
+    pss = None
+print(json.dumps({
+    "time": time.monotonic(),
+    "cpu_seconds": (int(stats[11]) + int(stats[12])) / os.sysconf("SC_CLK_TCK"),
+    "rss_kib": count("VmRSS", status),
+    "pss_kib": pss,
+    "context_switches": count("voluntary_ctxt_switches", status),
+    "frame_callbacks": len(re.findall(r" -> wl_surface[#@]\d+\.frame\(", Path(sys.argv[2]).read_text())),
+}))
+PY
+    }
+    sleep 0.4
+    snapshot > "$out/idle-before.json"
+    sleep "$idle"
+    snapshot > "$out/idle-after.json"
+    python3 - "$out/idle-before.json" "$out/idle-after.json" <<'PY' | tee "$out/idle.log"
+import json
+from pathlib import Path
+import sys
+
+before, after = [json.loads(Path(p).read_text()) for p in sys.argv[1:]]
+seconds = after["time"] - before["time"]
+cpu = after["cpu_seconds"] - before["cpu_seconds"]
+frames = after["frame_callbacks"] - before["frame_callbacks"]
+switches = after["context_switches"] - before["context_switches"]
+assert frames <= 2 * (int(seconds / 60) + 2), "unexpected continuous idle frame callbacks"
+print(f"Idle {seconds:.2f}s: {cpu:.3f}s CPU, {cpu / seconds * 100:.3f}% of one core, "
+      f"{frames} frame callbacks, {switches} voluntary context switches")
+print(f"RSS KiB {before['rss_kib']} to {after['rss_kib']}; PSS KiB {before['pss_kib']} to {after['pss_kib']}")
+PY
+fi
+
+ipc_cmd output "$first" scale 1.5 >> "$out/output.log"
+wait_for "output=$first alpha=premultiplied .*scale=1\.5"
+ipc_cmd output "$first" transform 90 >> "$out/output.log"
+ipc_cmd output "$first" unplug >> "$out/output.log"
+wait_for "output=$second alpha=premultiplied .*scale=2"
+[[ "$(grep -c '\.get_layer_surface(' "$out/island.log")" == 2 ]]
+grep -q 'zwlr_layer_surface_v1[@#].*\.destroy(' "$out/island.log"
+
+ipc_cmd exit >> "$out/output.log" 2>&1 || true
+wait "$sway_pid"
+sway_pid=
+wait "$app_pid"
+app_pid=
+if grep -Eiq 'protocol error|Wayland protocol error|panicked at' "$out/island.log"; then exit 1; fi
+printf 'Headless Wayland configure, fractional scale, output transfer and clean shutdown passed. Logs in %s\n' "$out"

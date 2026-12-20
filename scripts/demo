@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+out="${1:-artifacts/demo}"
+app="${ISLAND_SHELL_BINARY:-${CARGO_TARGET_DIR:-target}/release/island-shell}"
+mkdir -p "$out"
+export TZ=UTC
+export EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}"
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY
+
+for scene in dark light; do
+    for scale in 1 2; do
+        for state in clock media overview network; do
+            "$app" --demo --config config/island-shell.toml --state "$state" --scene "$scene" --scale "$scale" \
+                --png "$out/$state-$scene-$scale.png"
+        done
+    done
+done
+"$app" --demo --config config/island-shell.toml --state overview --scene alpha --png "$out/overview-alpha.png"
+"$app" --demo --config config/island-shell.toml --state media --scene light --viewport 500x160 --no-refraction --no-blur --png "$out/optics-off.png"
+"$app" --demo --config config/island-shell.toml --state media --scene light --viewport 500x160 --no-blur --png "$out/optics-on.png"
+"$app" --demo --config config/island-shell.toml --state media --scene light --viewport 500x160 --no-blur --no-dispersion --png "$out/optics-no-dispersion.png"
+"$app" --demo --config config/island-shell.toml --state media --scene light --viewport 500x160 --png "$out/optics-with-blur.png"
+for frame in 0 90 220 420 535 640 900; do
+    "$app" --demo --config config/island-shell.toml --state overview --scene dark --transition-ms "$frame" \
+        --png "$out/transition-$frame.png"
+done
+if command -v magick >/dev/null; then
+    magick "$out/optics-off.png" "$out/optics-on.png" +append "$out/optics-comparison.png"
+fi
+if [[ ! -s "$out/optics-comparison.png" ]] && command -v python3 >/dev/null && python3 -c 'import PIL' 2>/dev/null; then
+    python3 - "$out" <<'PY'
+from pathlib import Path
+import sys
+from PIL import Image
+
+root = Path(sys.argv[1])
+left = Image.open(root / "optics-off.png").convert("RGB")
+right = Image.open(root / "optics-on.png").convert("RGB")
+sheet = Image.new("RGB", (left.width + right.width, max(left.height, right.height)))
+sheet.paste(left, (0, 0))
+sheet.paste(right, (left.width, 0))
+sheet.save(root / "optics-comparison.png")
+PY
+fi

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+temp="$(mktemp -d)"
+trap 'rm -rf -- "$temp"' EXIT
+export XDG_CONFIG_HOME="$temp/config"
+export TZ=UTC
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY
+export EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}"
+
+cargo fmt --all -- --check
+cargo check --workspace --locked --all-targets
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --locked --release
+cargo test --workspace --locked a06_a07_gpu_alpha_and_optics -- --ignored
+
+if [[ "${1:-}" == '--private-bus' ]]; then
+    cargo test --workspace --locked services::bus::tests -- --ignored
+fi
+
+app="${CARGO_TARGET_DIR:-target}/release/island-shell"
+"$app" --check-config
+"$app" --config config/island-shell.toml --check-config
+"$app" --version
+printf '[appearance]\nbevel = 0\n' > "$temp/invalid.toml"
+cp "$temp/invalid.toml" "$temp/unchanged.toml"
+if "$app" --config "$temp/invalid.toml" --check-config > "$temp/error.txt" 2>&1; then
+    printf '%s\n' 'Invalid configuration passed validation.' >&2
+    exit 1
+fi
+cmp "$temp/invalid.toml" "$temp/unchanged.toml"
+grep -q 'appearance.bevel' "$temp/error.txt"
+"$app" --demo --state network --scale 1.25 --scene light \
+    --viewport 320x410 --png "$temp/network.png"
+test -s "$temp/network.png"

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+out="${1:-artifacts/benchmark}"
+seconds="${2:-0}"
+app="${ISLAND_SHELL_BINARY:-${CARGO_TARGET_DIR:-target}/release/island-shell}"
+mkdir -p "$out"
+export TZ=UTC
+export EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}"
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY
+
+for scene in alpha dark; do
+    for scale in 1 2; do
+        /usr/bin/time -v -o "$out/$scene-$scale.time" \
+            "$app" --demo --config config/island-shell.toml --state overview --scene "$scene" --scale "$scale" \
+            --benchmark 1200 --csv "$out/$scene-$scale.csv" --png "$out/$scene-$scale.png" | tee "$out/$scene-$scale.log"
+    done
+done
+if (( seconds > 0 )); then
+    /usr/bin/time -v -o "$out/soak.time" \
+        "$app" --demo --config config/island-shell.toml --state overview --scene dark \
+        --benchmark 240 --soak-seconds "$seconds" --csv "$out/soak.csv" --png "$out/soak.png" | tee "$out/soak.log"
+fi
