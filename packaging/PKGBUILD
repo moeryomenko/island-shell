@@ -1,0 +1,43 @@
+# Local packaging example. scripts/package-source fills the digest from the staged archive.
+pkgname=island-shell
+pkgver=0.1.0
+pkgrel=12
+pkgdesc='Native Wayland glass island with Linux controls'
+arch=('x86_64')
+options=("!debug")
+license=('custom:local-build')
+depends=('cairo' 'dbus' 'glib2' 'libxkbcommon' 'noto-fonts' 'pango' 'wayland' 'vulkan-icd-loader')
+makedepends=('cargo' 'pkgconf')
+optdepends=(
+  'mesa: EGL/OpenGL and Mesa software rendering'
+  'vulkan-radeon: Vulkan on AMD Radeon'
+  'networkmanager: Wi-Fi and saved network control'
+  'bluez: adapter power and paired device control'
+  'libpulse: pactl audio status, events and control'
+  'pipewire-pulse: PulseAudio-compatible endpoint for PipeWire'
+  'wireplumber: wpctl fallback audio control'
+  'upower: battery and charging status'
+)
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('REPLACE_WITH_SHA256')
+
+build() {
+  cd "$pkgname-$pkgver"
+  CARGO_TARGET_DIR="$srcdir/island-target" cargo build --locked --release
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  CARGO_TARGET_DIR="$srcdir/island-target" cargo test --locked
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 "$srcdir/island-target/release/island-shell" "$pkgdir/usr/bin/island-shell"
+  install -Dm644 config/island-shell.toml "$pkgdir/usr/share/doc/$pkgname/config/island-shell.toml"
+  install -Dm644 packaging/island-shell.service "$pkgdir/usr/lib/systemd/user/island-shell.service"
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/docs" docs/*.md
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/assets" assets/*.png
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 packaging/license-status.txt "$pkgdir/usr/share/licenses/$pkgname/license-status.txt"
+}

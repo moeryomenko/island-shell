@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+out="${1:-artifacts/package}"
+mkdir -p "$out"
+version="$(sed -n 's/^pkgver=//p' packaging/PKGBUILD)"
+base="island-shell-$version"
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    --transform="s,^,$base/," -cf - \
+    Cargo.toml Cargo.lock rust-toolchain.toml README.md src config docs fixtures scripts assets packaging \
+    | gzip -n > "$out/$base.tar.gz"
+read -r digest _ < <(sha256sum "$out/$base.tar.gz")
+sed "s/REPLACE_WITH_SHA256/$digest/" packaging/PKGBUILD > "$out/PKGBUILD"

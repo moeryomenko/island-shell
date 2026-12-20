@@ -1,0 +1,4 @@
+No project distribution license has been assigned to this checkout.
+This PKGBUILD is an example for local installation. Confirm redistribution
+rights before publishing the archive or a binary package. The reference
+projects' licenses and source paths are listed in docs/provenance.md.
