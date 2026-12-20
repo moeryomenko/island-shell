@@ -1,6 +1,7 @@
 mod config;
 mod demo;
 mod geometry;
+mod launcher;
 mod model;
 mod render;
 mod services;
@@ -21,6 +22,15 @@ struct Args {
     /// Print negotiated capabilities while running.
     #[arg(long)]
     diagnostics: bool,
+    /// Open the application launcher.
+    #[arg(long, conflicts_with = "check_config")]
+    launcher: bool,
+    /// Open the launcher directly in the application grid.
+    #[arg(long, requires = "launcher")]
+    browse: bool,
+    /// Enter search text in the launcher fixture.
+    #[arg(long, requires_all = ["launcher", "demo"])]
+    query: Option<String>,
     /// Render deterministic fixtures offscreen.
     #[arg(long, conflicts_with = "fixture_wayland")]
     demo: bool,
@@ -39,6 +49,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if args.demo {
+        if args.launcher {
+            return demo::launcher(
+                config,
+                args.demo_options,
+                args.query.as_deref(),
+                args.browse,
+            );
+        }
         return demo::run(config, args.demo_options);
     }
     ensure!(
@@ -50,6 +68,8 @@ fn main() -> Result<()> {
         wayland::Options {
             diagnostics: args.diagnostics,
             fixtures: args.fixture_wayland,
+            launcher: args.launcher,
+            browse: args.browse,
         },
     )
 }

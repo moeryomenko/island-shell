@@ -41,6 +41,7 @@ use xkbcommon::xkb;
 use crate::{
     config::{Config, Layer},
     geometry::{Motion, PADDING, Shape, Spring, pixels},
+    launcher::{self, Catalogue, Hit, Launcher},
     model::{Action, Command, Event, Model, Panel, Request},
     render::{self, Backdrop, Frame, Gpu, Renderer},
     services::Bridge,
@@ -49,6 +50,7 @@ use crate::{
 
 const BTN_LEFT: u32 = 0x110;
 const NAMESPACE: &str = "island-shell";
+const LAUNCHER_NAMESPACE: &str = "island-shell-launcher";
 const RETRY: Duration = Duration::from_millis(150);
 const CLOSED_GRACE: Duration = Duration::from_millis(250);
 
@@ -132,6 +134,25 @@ impl Drop for Window {
     }
 }
 
+impl Window {
+    fn update_input_region(
+        &mut self,
+        compositor: &wl_compositor::WlCompositor,
+        qh: &QueueHandle<Host>,
+        region: Vec<[i32; 4]>,
+    ) {
+        if self.region != region {
+            let input = compositor.create_region(qh, ());
+            for &[x, y, w, h] in &region {
+                input.add(x, y, w, h);
+            }
+            self.surface.set_input_region(Some(&input));
+            input.destroy();
+            self.region = region;
+        }
+    }
+}
+
 struct Signals(Vec<signal_hook::SigId>);
 
 impl Drop for Signals {
@@ -145,6 +166,8 @@ impl Drop for Signals {
 pub struct Options {
     pub diagnostics: bool,
     pub fixtures: bool,
+    pub launcher: bool,
+    pub browse: bool,
 }
 
 pub fn run(config: Config, options: Options) -> Result<()> {
@@ -177,6 +200,18 @@ pub fn run(config: Config, options: Options) -> Result<()> {
         )?);
     }
     let now = Instant::now();
+    let launcher = options.launcher.then(|| {
+        let catalogue = if options.fixtures {
+            Catalogue::fixture()
+        } else {
+            Catalogue::discover()
+        };
+        let mut launcher = Launcher::new(catalogue);
+        if options.browse {
+            launcher.browse();
+        }
+        launcher
+    });
     let mut host = Host {
         compositor,
         shell,
@@ -195,6 +230,8 @@ pub fn run(config: Config, options: Options) -> Result<()> {
         window: None,
         serial: 0,
         gpu_instance: wgpu::Instance::new(graphics),
+        launcher,
+        launcher_pressed: None,
         options,
         model: Model::new(config, now, Local::now()),
         motion: Motion::new(232.0, 44.0),
@@ -227,7 +264,9 @@ pub fn run(config: Config, options: Options) -> Result<()> {
         }
     });
     queue.roundtrip(&mut host)?;
-    if host.options.fixtures {
+    if host.launcher.is_some() {
+        host.clock_timer = None;
+    } else if host.options.fixtures {
         host.model = crate::demo::fixture(
             host.model.config.clone(),
             crate::demo::State::Clock,
@@ -253,7 +292,7 @@ pub fn run(config: Config, options: Options) -> Result<()> {
         }
         host.receive();
         let now = Instant::now();
-        if host.clock <= now {
+        if host.launcher.is_none() && host.clock <= now {
             host.update_clock(now);
         }
         if host.leave.is_some_and(|deadline| deadline <= now) {
@@ -310,15 +349,16 @@ pub fn run(config: Config, options: Options) -> Result<()> {
             .as_ref()
             .and_then(|w| w.closed)
             .map(|closed| closed + CLOSED_GRACE);
-        let next = [host.retry, host.leave, Some(host.clock), closed_deadline]
+        let clock_deadline = host.launcher.is_none().then_some(host.clock);
+        let next = [host.retry, host.leave, clock_deadline, closed_deadline]
             .into_iter()
             .flatten()
-            .min()
-            .unwrap();
-        let timeout = next
-            .saturating_duration_since(Instant::now())
-            .as_millis()
-            .clamp(1, i32::MAX as u128) as i32;
+            .min();
+        let timeout = next.map_or(-1, |next| {
+            next.saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(1, i32::MAX as u128) as i32
+        });
         // The array provides exactly three initialized pollfd entries for this synchronous syscall.
         let result = unsafe {
             libc::poll(
@@ -435,6 +475,8 @@ struct Host {
     gpu_instance: wgpu::Instance,
     options: Options,
     model: Model,
+    launcher: Option<Launcher>,
+    launcher_pressed: Option<Hit>,
     motion: Motion,
     last_motion: Instant,
     light: Spring,
@@ -563,6 +605,7 @@ impl Host {
     }
 
     fn ensure_window(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
+        let is_launcher = self.launcher.is_some();
         let wanted = self
             .outputs
             .iter()
@@ -575,7 +618,16 @@ impl Host {
                     **id,
                 )
             })
-            .map(|(&id, out)| (id, self.model.desired_surface(out.size())));
+            .map(|(&id, out)| {
+                (
+                    id,
+                    if is_launcher {
+                        launcher::surface_size(out.size())
+                    } else {
+                        self.model.desired_surface(out.size())
+                    },
+                )
+            });
         if let Some(window) = &self.window {
             let transfer = !self.outputs.contains_key(&window.output)
                 || wanted.is_some_and(|(id, _)| id != window.output);
@@ -590,6 +642,7 @@ impl Host {
                 self.keyboard_focused = false;
                 self.last_pointer_inside = false;
                 self.pressed = None;
+                self.launcher_pressed = None;
                 if compositor_closed {
                     self.stop = true;
                     return Ok(());
@@ -611,29 +664,43 @@ impl Host {
         let token = self.serial;
         let output = &self.outputs[&id];
         let surface = self.compositor.create_surface(qh, token);
-        let role_layer = match self.model.config.island.layer {
-            Layer::Top => shell::Layer::Top,
-            Layer::Overlay => shell::Layer::Overlay,
+        let role_layer = match (is_launcher, self.model.config.island.layer) {
+            (true, _) => shell::Layer::Overlay,
+            (false, Layer::Top) => shell::Layer::Top,
+            (false, Layer::Overlay) => shell::Layer::Overlay,
         };
         let role = self.shell.get_layer_surface(
             &surface,
             output.proxy.as_ref(),
             role_layer,
-            NAMESPACE.into(),
+            if is_launcher {
+                LAUNCHER_NAMESPACE
+            } else {
+                NAMESPACE
+            }
+            .into(),
             qh,
             token,
         );
         role.set_size(wanted[0], wanted[1]);
         role.set_anchor(layer::Anchor::Top);
-        role.set_margin(
-            self.model.config.island.body_top_margin() as i32 - PADDING as i32,
-            0,
-            0,
-            0,
-        );
-        let exclusive_zone = self.model.exclusive_zone(wanted.map(|side| side as f32));
+        let margin = if is_launcher {
+            38
+        } else {
+            self.model.config.island.body_top_margin() as i32 - PADDING as i32
+        };
+        role.set_margin(margin, 0, 0, 0);
+        let exclusive_zone = if is_launcher {
+            0
+        } else {
+            self.model.exclusive_zone(wanted.map(|side| side as f32))
+        };
         role.set_exclusive_zone(exclusive_zone);
-        role.set_keyboard_interactivity(layer::KeyboardInteractivity::None);
+        role.set_keyboard_interactivity(if is_launcher {
+            layer::KeyboardInteractivity::Exclusive
+        } else {
+            layer::KeyboardInteractivity::None
+        });
         let empty = self.compositor.create_region(qh, ());
         surface.set_input_region(Some(&empty));
         empty.destroy();
@@ -665,7 +732,7 @@ impl Host {
             awaiting_frame: false,
             region: Vec::new(),
             exclusive_zone,
-            keyboard_open: false,
+            keyboard_open: is_launcher,
             closed: None,
         });
         self.dirty = true;
@@ -745,7 +812,12 @@ impl Host {
                 let info = gpu.adapter.get_info();
                 let output = &self.outputs[&window.output].name;
                 eprintln!(
-                    "island-shell {} backend={:?} adapter={} output={} alpha=premultiplied buffer={}x{} scale={} fractional={} layer-shell-v{}",
+                    "{} {} backend={:?} adapter={} output={} alpha=premultiplied buffer={}x{} scale={} fractional={} layer-shell-v{}",
+                    if self.launcher.is_some() {
+                        LAUNCHER_NAMESPACE
+                    } else {
+                        NAMESPACE
+                    },
                     env!("CARGO_PKG_VERSION"),
                     info.backend,
                     info.name,
@@ -785,6 +857,52 @@ impl Host {
                 bail!("Wayland presentation configuration was rejected")
             }
         };
+        if let Some(launcher) = &mut self.launcher {
+            let appearance = &self.model.config.appearance;
+            let view = view::launcher(launcher, logical, appearance.theme);
+            let layout = launcher.layout(logical);
+            let input = if let Some(panel) = layout.panel {
+                vec![(panel, 25.0)]
+            } else {
+                vec![
+                    (layout.search, 26.0),
+                    (layout.browse, 23.0),
+                    (layout.close, 23.0),
+                ]
+            };
+            window.update_input_region(
+                &self.compositor,
+                qh,
+                input
+                    .into_iter()
+                    .flat_map(|(rect, radius)| {
+                        Shape {
+                            rect,
+                            radius,
+                            notch: false,
+                        }
+                        .region()
+                    })
+                    .collect(),
+            );
+            let renderer = window.renderer.as_ref().unwrap();
+            if self.views.panel != view {
+                renderer.set_content(1, &view::rasterize(&view, logical, physical, appearance)?);
+                self.views.panel = view;
+            }
+            window.surface.frame(qh, window.token);
+            window.awaiting_frame = true;
+            renderer.draw(
+                &output.texture.create_view(&Default::default()),
+                &launcher::frame(logical, appearance),
+            );
+            renderer.gpu.queue.present(output);
+            self.dirty = suboptimal;
+            if suboptimal {
+                window.layout = None;
+            }
+            return Ok(());
+        }
         let renderer = window.renderer.as_ref().unwrap();
         let now = Instant::now();
         let dt = (now - self.last_motion).as_secs_f64();
@@ -851,16 +969,8 @@ impl Host {
             });
             window.keyboard_open = open;
         }
-        let region = shape.region();
-        if window.region != region {
-            let input = self.compositor.create_region(qh, ());
-            for [x, y, w, h] in &region {
-                input.add(*x, *y, *w, *h);
-            }
-            window.surface.set_input_region(Some(&input));
-            input.destroy();
-            window.region = region;
-        }
+        window.update_input_region(&self.compositor, qh, shape.region());
+        let renderer = window.renderer.as_ref().unwrap();
         window.surface.frame(qh, window.token);
         window.awaiting_frame = true;
         renderer.draw(
@@ -920,11 +1030,14 @@ impl Host {
     }
 
     fn move_pointer(&mut self, x: f64, y: f64) {
+        self.pointer_xy = [x as f32, y as f32];
+        if self.launcher.is_some() {
+            return;
+        }
         let now = Instant::now();
         if !self.light.moving() && !self.motion.moving() && !self.press_light.moving() {
             self.last_motion = now;
         }
-        self.pointer_xy = [x as f32, y as f32];
         self.last_pointer_inside = true;
         self.light.target = 1.0;
         self.leave = None;
@@ -941,6 +1054,21 @@ impl Host {
     }
 
     fn button(&mut self, pressed: bool) {
+        if let Some(launcher) = &self.launcher {
+            let hit = self
+                .launcher_size()
+                .and_then(|size| launcher.layout(size).hit(self.pointer_xy));
+            if pressed {
+                self.launcher_pressed = hit;
+            } else if let Some(action) = self
+                .launcher_pressed
+                .take()
+                .filter(|hit_on_press| Some(*hit_on_press) == hit)
+            {
+                self.launcher_action(action);
+            }
+            return;
+        }
         let Some(shape) = self.recent_shape else {
             return;
         };
@@ -979,6 +1107,92 @@ impl Host {
                 _ => {}
             }
         }
+    }
+
+    fn launcher_size(&self) -> Option<[f32; 2]> {
+        self.window
+            .as_ref()?
+            .configured
+            .map(|size| size.map(|side| side as f32))
+    }
+
+    fn launcher_action(&mut self, action: Hit) {
+        let Some(launcher) = &mut self.launcher else {
+            return;
+        };
+        match action {
+            Hit::Close => self.stop = true,
+            Hit::Browse => launcher.browse(),
+            Hit::Clear => launcher.clear(),
+            Hit::Filter(category) => launcher.filter(category),
+            Hit::App(position) => {
+                let name = launcher.app(position).map(|app| app.name.clone());
+                match launcher.launch(position) {
+                    Ok(true) => {
+                        if self.options.diagnostics
+                            && let Some(name) = name
+                        {
+                            eprintln!("launcher opened {name}");
+                        }
+                        self.stop = true;
+                    }
+                    Ok(false) => {}
+                    Err(error) => launcher.error = Some(format!("{error:#}")),
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn launcher_key(&mut self, key: u32, text: &str, shift: bool, ctrl: bool) {
+        if !self.keyboard_focused {
+            return;
+        }
+        let Some(size) = self.launcher_size() else {
+            return;
+        };
+        let Some(launcher) = &mut self.launcher else {
+            return;
+        };
+        let layout = launcher.layout(size);
+        let row = layout.cols as isize;
+        let page = row * layout.rows as isize;
+        match key {
+            xkb::keysyms::KEY_Escape => self.launcher_action(Hit::Close),
+            xkb::keysyms::KEY_Return | xkb::keysyms::KEY_KP_Enter if launcher.shows_results() => {
+                let selected = launcher.selected;
+                self.launcher_action(Hit::App(selected));
+            }
+            xkb::keysyms::KEY_Return | xkb::keysyms::KEY_KP_Enter => launcher.browse(),
+            xkb::keysyms::KEY_BackSpace => launcher.backspace(),
+            xkb::keysyms::KEY_u | xkb::keysyms::KEY_U if ctrl => launcher.clear(),
+            xkb::keysyms::KEY_Tab | xkb::keysyms::KEY_ISO_Left_Tab => {
+                launcher.cycle_filter(shift || key == xkb::keysyms::KEY_ISO_Left_Tab)
+            }
+            xkb::keysyms::KEY_Down
+            | xkb::keysyms::KEY_Up
+            | xkb::keysyms::KEY_Left
+            | xkb::keysyms::KEY_Right
+            | xkb::keysyms::KEY_Page_Down
+            | xkb::keysyms::KEY_Page_Up => {
+                let open = launcher.shows_results();
+                launcher.browse();
+                if open {
+                    let delta = match key {
+                        xkb::keysyms::KEY_Down => row,
+                        xkb::keysyms::KEY_Up => -row,
+                        xkb::keysyms::KEY_Left => -1,
+                        xkb::keysyms::KEY_Right => 1,
+                        xkb::keysyms::KEY_Page_Down => page,
+                        _ => -page,
+                    };
+                    launcher.step(delta);
+                }
+            }
+            _ if !text.is_empty() => launcher.insert(text),
+            _ => return,
+        }
+        self.dirty = true;
     }
 
     fn key(&mut self, key: u32, shift: bool) {
@@ -1087,6 +1301,15 @@ impl Host {
     }
 
     fn scroll(&mut self, delta: f32) {
+        let size = self.launcher_size();
+        if let (Some(launcher), Some(size)) = (&mut self.launcher, size) {
+            if launcher.shows_results() && delta != 0.0 {
+                let cols = launcher.layout(size).cols as isize;
+                launcher.step(if delta < 0.0 { -cols } else { cols });
+                self.dirty = true;
+            }
+            return;
+        }
         if self.model.panel != Panel::Closed {
             self.model.scroll = (self.model.scroll + delta).clamp(0.0, self.views.panel.max_scroll);
             self.model.focus = None;
@@ -1371,6 +1594,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Host {
             wl_pointer::Event::Leave { .. } => {
                 state.last_pointer_inside = false;
                 state.pressed = None;
+                state.launcher_pressed = None;
+                if state.launcher.is_some() {
+                    return;
+                }
                 state.press_light.target = 0.0;
                 state.light.target = 0.0;
                 state.last_motion = Instant::now();
@@ -1453,10 +1680,23 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Host {
                 ..
             } => {
                 if let Some(xkb) = &state.xkb {
-                    let symbol = xkb.key_get_one_sym(xkb::Keycode::new(key.saturating_add(8)));
+                    let code = xkb::Keycode::new(key.saturating_add(8));
+                    let symbol = xkb.key_get_one_sym(code);
                     let shift =
                         xkb.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE);
-                    state.key(symbol.raw(), shift);
+                    if state.launcher.is_some() {
+                        let active = |name| xkb.mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE);
+                        let ctrl = active(xkb::MOD_NAME_CTRL);
+                        let text =
+                            if ctrl || active(xkb::MOD_NAME_ALT) || active(xkb::MOD_NAME_LOGO) {
+                                String::new()
+                            } else {
+                                xkb.key_get_utf8(code)
+                            };
+                        state.launcher_key(symbol.raw(), &text, shift, ctrl);
+                    } else {
+                        state.key(symbol.raw(), shift);
+                    }
                 }
             }
             _ => {}

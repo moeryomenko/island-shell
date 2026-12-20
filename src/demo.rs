@@ -11,6 +11,7 @@ use clap::ValueEnum;
 use crate::{
     config::Config,
     geometry::{Motion, pixels},
+    launcher::{self, Catalogue, Launcher},
     model::{
         self, Audio, Battery, Bluetooth, Device, Endpoint, Model, Network, Panel, Playback, Player,
         Status, WifiProfile,
@@ -100,6 +101,59 @@ fn viewport(value: &str) -> Result<[u32; 2], String> {
         return Err("viewport dimensions must be 96–8192 logical px".into());
     }
     Ok([width, height])
+}
+
+pub fn launcher(config: Config, options: Options, query: Option<&str>, browse: bool) -> Result<()> {
+    ensure!(
+        options.scale.is_finite() && (0.5..=4.0).contains(&options.scale),
+        "--scale must be 0.5–4"
+    );
+    ensure!(
+        options.benchmark.is_none() && options.transition_ms.is_none(),
+        "launcher fixtures support static PNG captures"
+    );
+    let logical_size = launcher::surface_size(options.viewport);
+    let logical = logical_size.map(|side| side as f32);
+    let physical = pixels(logical_size, (options.scale * 120.0).round() as u32);
+    let instance = Gpu::instance();
+    let renderer = Renderer::new(
+        Gpu::new(&instance, None)?,
+        physical,
+        render::OFFSCREEN_FORMAT,
+        options.scene.into(),
+    )?;
+    let mut launcher = Launcher::new(Catalogue::fixture());
+    if browse {
+        launcher.browse();
+    }
+    if let Some(query) = query {
+        launcher.insert(query);
+    }
+    let appearance = &config.appearance;
+    let content = view::launcher(&mut launcher, logical, appearance.theme);
+    renderer.set_content(
+        1,
+        &view::rasterize(&content, logical, physical, appearance)?,
+    );
+    let output = renderer.offscreen();
+    renderer.draw(&output.view, &launcher::frame(logical, appearance));
+    let mut bytes = output.read(&renderer)?;
+    render::straighten_png(&mut bytes);
+    image::save_buffer(
+        &options.png,
+        &bytes,
+        physical[0],
+        physical[1],
+        image::ColorType::Rgba8,
+    )
+    .with_context(|| format!("writing {}", options.png.display()))?;
+    println!(
+        "Launcher fixture {}×{} → {}",
+        physical[0],
+        physical[1],
+        options.png.display()
+    );
+    Ok(())
 }
 
 pub fn fixture(mut config: Config, state: State, time: DateTime<Local>) -> Model {

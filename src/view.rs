@@ -6,6 +6,7 @@ use pango::glib::translate::{ToGlibPtr, from_glib_full};
 use crate::{
     config::{Appearance, Theme, WeekStart},
     geometry::{PADDING, Rect, Shape},
+    launcher::{Category, Launcher},
     model::{Action, Artwork, MediaKey, Model, Panel, Playback, Player, Provider},
 };
 
@@ -40,6 +41,14 @@ enum Icon {
     Muted,
     Calendar,
     Note,
+    Search,
+    Close,
+    AppGrid,
+    Document,
+    Globe,
+    Terminal,
+    Gamepad,
+    LauncherNote,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +63,7 @@ enum Draw {
     },
     Fill(Rect, f64, [f64; 4]),
     GlassTile(Rect, f64, [[f64; 4]; 2]),
+    LauncherGlass(Rect, f64),
     Stroke(Rect, f64, [f64; 4]),
     Icon(Rect, Icon, [f64; 4]),
     Cover(Rect, std::sync::Arc<Artwork>),
@@ -250,6 +260,218 @@ pub fn build(model: &Model, size: [f32; 2]) -> Views {
         compact: compact(model, size),
         panel: panel(model, size),
     }
+}
+
+pub fn launcher(launcher: &mut Launcher, size: [f32; 2], theme: Theme) -> View {
+    let mut view = View {
+        theme,
+        ..View::default()
+    };
+    let layout = launcher.layout(size);
+    let search = layout.search;
+    let results = layout.results;
+    if let Some(panel) = layout.panel {
+        view.draws.push(Draw::LauncherGlass(panel, 25.0));
+        view.fill(
+            Rect::new(panel.x + 17.0, results.y, panel.w - 34.0, 1.0),
+            0.0,
+            HAIRLINE,
+        );
+        view.icon(layout.close, Icon::Close, false);
+    } else {
+        view.draws.push(Draw::LauncherGlass(search, 26.0));
+        view.draws.push(Draw::LauncherGlass(layout.browse, 23.0));
+        view.draws.push(Draw::LauncherGlass(layout.close, 23.0));
+        view.icon(layout.browse, Icon::AppGrid, true);
+        view.icon(layout.close, Icon::Close, false);
+    }
+    view.icon(
+        Rect::new(search.x + 12.0, search.y, 23.0, search.h),
+        if launcher.shows_results() && launcher.query.is_empty() {
+            Icon::AppGrid
+        } else {
+            Icon::Search
+        },
+        true,
+    );
+    let text_x = search.x + 45.0;
+    let text_width = search.w
+        - if launcher.query.is_empty() {
+            55.0
+        } else {
+            86.0
+        };
+    if launcher.query.is_empty() {
+        view.fill(
+            Rect::new(text_x - 8.0, search.y + 13.0, 1.5, 21.0),
+            0.75,
+            view.control_color(ACCENT),
+        );
+    }
+    view.text(
+        Rect::new(text_x, search.y, text_width, search.h),
+        if launcher.query.is_empty() {
+            if launcher.shows_results() {
+                "Applications"
+            } else if search.w < 250.0 {
+                "Search apps"
+            } else {
+                "Find an application"
+            }
+        } else {
+            &launcher.query
+        },
+        21.0,
+        false,
+        if launcher.query.is_empty() {
+            SUBTLE
+        } else {
+            WHITE
+        },
+    );
+    if !launcher.query.is_empty() {
+        view.round_icon(
+            Rect::new(layout.clear.x + 3.0, layout.clear.y + 3.0, 26.0, 26.0),
+            Icon::Close,
+            true,
+            false,
+        );
+    }
+
+    if !launcher.shows_results() {
+        return view;
+    }
+    view.draws.push(Draw::Clip(Rect::new(
+        results.x + 5.0,
+        results.y + 5.0,
+        results.w - 10.0,
+        results.h - 10.0,
+    )));
+    for (rect, category) in layout.filters {
+        let active = category == launcher.category;
+        if active {
+            view.fill(rect, 10.0, [0.26, 0.56, 0.78, 0.26]);
+            view.draws
+                .push(Draw::Stroke(rect, 9.0, [0.57, 0.80, 1.0, 0.55]));
+        } else {
+            view.fill(rect, 10.0, [1.0, 1.0, 1.0, 0.08]);
+        }
+        view.center(
+            rect,
+            category.label(),
+            11.0,
+            if active { WHITE } else { SUBTLE },
+        );
+    }
+    if launcher.app(0).is_none() {
+        view.center(
+            Rect::new(
+                results.x + 12.0,
+                results.y + results.h * 0.47,
+                results.w - 24.0,
+                30.0,
+            ),
+            if launcher.query.is_empty() {
+                "No applications found"
+            } else {
+                "No matching applications"
+            },
+            15.0,
+            SUBTLE,
+        );
+    }
+    for (cell, position) in layout.apps {
+        if position == launcher.selected {
+            view.fill(cell, 12.0, [0.23, 0.48, 0.72, 0.24]);
+            view.draws
+                .push(Draw::Stroke(cell, 12.0, [0.54, 0.75, 0.98, 0.60]));
+        }
+        let icon_size = (cell.h - 29.0).min(52.0);
+        let badge = Rect::new(
+            cell.x + (cell.w - icon_size) / 2.0,
+            cell.y + 6.0,
+            icon_size,
+            icon_size,
+        );
+        view.fill(badge, 12.0, [0.085, 0.17, 0.28, 1.0]);
+        view.draws
+            .push(Draw::Stroke(badge, 12.0, [0.30, 0.57, 0.82, 0.43]));
+        let art = launcher.icon(position);
+        let app = launcher
+            .app(position)
+            .expect("layout refers to a visible application");
+        if let Some(artwork) = art {
+            let image = Rect::new(badge.x + 3.0, badge.y + 3.0, badge.w - 6.0, badge.h - 6.0);
+            view.draws.push(Draw::Cover(image, artwork));
+        } else {
+            let glyph = match app.category {
+                Category::Work => Icon::Document,
+                Category::Internet => Icon::Globe,
+                Category::Media => Icon::LauncherNote,
+                Category::Games => Icon::Gamepad,
+                Category::System => Icon::Terminal,
+                _ => Icon::AppGrid,
+            };
+            view.draws
+                .push(Draw::Icon(badge, glyph, [0.46, 0.72, 0.98, 1.0]));
+        }
+        view.center(
+            Rect::new(cell.x + 3.0, cell.y + cell.h - 23.0, cell.w - 6.0, 20.0),
+            &app.name,
+            12.0,
+            WHITE,
+        );
+    }
+    let footer = layout.footer;
+    view.fill(
+        Rect::new(footer.x, footer.y - 2.0, footer.w, 1.0),
+        0.0,
+        HAIRLINE,
+    );
+    if let Some(note) = launcher.error.as_deref() {
+        view.text(footer, note, 11.0, false, WHITE);
+    } else if let Some(app) = launcher.app(launcher.selected) {
+        let suffix = if layout.more && footer.w >= 350.0 {
+            "↑↓ Browse  ↵ Open"
+        } else if layout.more {
+            "↑↓   ↵ Open"
+        } else {
+            "↵ Open"
+        };
+        let hint_width = if layout.more {
+            121.0_f32.min(footer.w * 0.38)
+        } else {
+            57.0
+        };
+        view.text(
+            Rect {
+                w: footer.w - hint_width,
+                ..footer
+            },
+            if app.description.is_empty() {
+                &app.name
+            } else {
+                &app.description
+            },
+            11.0,
+            false,
+            SUBTLE,
+        );
+        view.text(
+            Rect::new(
+                footer.x + footer.w - hint_width + 5.0,
+                footer.y,
+                hint_width - 5.0,
+                footer.h,
+            ),
+            suffix,
+            11.0,
+            true,
+            WHITE,
+        );
+    }
+    view.draws.push(Draw::Restore);
+    view
 }
 
 fn base_rect(model: &Model, size: [f32; 2], open: bool) -> Rect {
@@ -1409,7 +1631,13 @@ pub fn rasterize(
                     context.fill()?;
                 }
                 Draw::GlassTile(bounds, radius, colors) => {
-                    draw_glass_tile(&context, *bounds, *radius, *colors)?;
+                    draw_glass_tile(&context, *bounds, *radius, *colors, true)?;
+                }
+                Draw::LauncherGlass(bounds, radius) => {
+                    if bounds.w > 1.0 && bounds.h > 1.0 {
+                        let colors = [[0.15, 0.155, 0.17, 0.97], [0.095, 0.10, 0.115, 0.96]];
+                        draw_glass_tile(&context, *bounds, *radius, colors, false)?;
+                    }
                 }
                 Draw::Stroke(bounds, radius, color) => {
                     rounded(
@@ -1460,6 +1688,7 @@ fn draw_glass_tile(
     bounds: Rect,
     radius: f64,
     colors: [[f64; 4]; 2],
+    polished: bool,
 ) -> Result<()> {
     let gradient = LinearGradient::new(
         bounds.x.into(),
@@ -1479,11 +1708,12 @@ fn draw_glass_tile(
         )
     };
     let edges = rim_gradient();
-    edges.add_color_stop_rgba(0.0, 0.98, 0.99, 1.0, 0.82);
-    edges.add_color_stop_rgba(0.20, 0.94, 0.96, 1.0, 0.52);
+    let rim = if polished { 1.0 } else { 0.45 };
+    edges.add_color_stop_rgba(0.0, 0.98, 0.99, 1.0, 0.82 * rim);
+    edges.add_color_stop_rgba(0.20, 0.94, 0.96, 1.0, 0.52 * rim);
     edges.add_color_stop_rgba(0.51, 0.94, 0.96, 1.0, 0.10);
     edges.add_color_stop_rgba(0.78, 0.91, 0.94, 1.0, 0.29);
-    edges.add_color_stop_rgba(1.0, 0.98, 0.99, 1.0, 0.72);
+    edges.add_color_stop_rgba(1.0, 0.98, 0.99, 1.0, 0.72 * rim);
     rounded(
         context,
         Rect::new(
@@ -1499,7 +1729,7 @@ fn draw_glass_tile(
     context.set_source(&edges)?;
     context.set_line_width(1.0);
     context.stroke()?;
-    if bounds.w > 8.0 && bounds.h > 8.0 {
+    if polished && bounds.w > 8.0 && bounds.h > 8.0 {
         let bevel = rim_gradient();
         bevel.add_color_stop_rgba(0.0, 0.91, 0.94, 1.0, 0.30);
         bevel.add_color_stop_rgba(0.24, 0.83, 0.88, 1.0, 0.08);
@@ -1579,7 +1809,14 @@ fn rounded(context: &Cairo, r: Rect, radius: f64) {
 fn draw_icon(c: &Cairo, r: Rect, icon: Icon, color: [f64; 4]) -> Result<()> {
     c.save()?;
     c.translate(f64::from(r.x + r.w * 0.5), f64::from(r.y + r.h * 0.5));
-    if matches!(icon, Icon::SkipBack | Icon::SkipForward)
+    if matches!(
+        icon,
+        Icon::Document | Icon::Globe | Icon::Terminal | Icon::Gamepad | Icon::LauncherNote
+    ) || icon == Icon::AppGrid && r.w > 28.0 && r.w == r.h
+    {
+        let scale = f64::from(r.w.min(r.h) / 30.0);
+        c.scale(scale, scale);
+    } else if matches!(icon, Icon::SkipBack | Icon::SkipForward)
         || matches!(icon, Icon::Play | Icon::Pause) && r.h > 35.0
     {
         c.scale(1.45, 1.45);
@@ -1597,6 +1834,67 @@ fn draw_icon(c: &Cairo, r: Rect, icon: Icon, color: [f64; 4]) -> Result<()> {
     c.set_line_join(cairo::LineJoin::Round);
     source(c, color);
     match icon {
+        Icon::AppGrid => {
+            for x in [-6.0, 1.5] {
+                for y in [-6.0, 1.5] {
+                    c.rectangle(x, y, 4.5, 4.5);
+                }
+            }
+        }
+        Icon::Document => {
+            line(&[
+                (-5.0, 7.0),
+                (-5.0, -7.0),
+                (1.0, -7.0),
+                (5.0, -3.0),
+                (5.0, 7.0),
+                (-5.0, 7.0),
+            ]);
+            line(&[(1.0, -7.0), (1.0, -3.0), (5.0, -3.0)]);
+            line(&[(-2.0, 1.0), (2.0, 1.0)]);
+            line(&[(-2.0, 4.0), (2.0, 4.0)]);
+        }
+        Icon::Globe => {
+            let tau = std::f64::consts::TAU;
+            c.arc(0.0, 0.0, 7.0, 0.0, tau);
+            c.new_sub_path();
+            c.save()?;
+            c.scale(0.47, 1.0);
+            c.arc(0.0, 0.0, 7.0, 0.0, tau);
+            c.restore()?;
+            line(&[(-7.0, 0.0), (7.0, 0.0)]);
+        }
+        Icon::Terminal => {
+            c.rectangle(-8.0, -6.0, 16.0, 12.0);
+            line(&[(-5.0, -2.0), (-2.0, 0.0), (-5.0, 2.0)]);
+            line(&[(0.0, 2.0), (4.0, 2.0)]);
+        }
+        Icon::Gamepad => {
+            line(&[
+                (-5.0, -5.0),
+                (5.0, -5.0),
+                (8.0, 2.0),
+                (7.0, 5.0),
+                (4.0, 2.0),
+                (-4.0, 2.0),
+                (-7.0, 5.0),
+                (-8.0, 2.0),
+                (-5.0, -5.0),
+            ]);
+            line(&[(-5.0, -1.5), (-1.0, -1.5)]);
+            line(&[(-3.0, -3.5), (-3.0, 0.5)]);
+            line(&[(2.0, -1.5), (2.4, -1.5)]);
+            line(&[(4.6, -1.5), (5.0, -1.5)]);
+        }
+        Icon::Search => {
+            c.arc(-2.0, -2.0, 5.5, 0.0, std::f64::consts::TAU);
+            c.new_sub_path();
+            line(&[(2.0, 2.0), (7.0, 7.0)]);
+        }
+        Icon::Close => {
+            line(&[(-4.0, -4.0), (4.0, 4.0)]);
+            line(&[(4.0, -4.0), (-4.0, 4.0)]);
+        }
         Icon::Back => line(&[(2.0, -5.0), (-3.0, 0.0), (2.0, 5.0)]),
         Icon::Collapse => line(&[(-5.0, 2.0), (0.0, -3.0), (5.0, 2.0)]),
         Icon::Next => line(&[(-3.0, -5.0), (2.0, 0.0), (-3.0, 5.0)]),
@@ -1672,7 +1970,7 @@ fn draw_icon(c: &Cairo, r: Rect, icon: Icon, color: [f64; 4]) -> Result<()> {
             line(&[(-2.5, -6.0), (-2.5, -3.5)]);
             line(&[(2.5, -6.0), (2.5, -3.5)]);
         }
-        Icon::Note => {
+        Icon::Note | Icon::LauncherNote => {
             line(&[(-2.0, 4.0), (-2.0, -5.0), (5.0, -7.0), (5.0, 2.0)]);
             c.new_sub_path();
             c.arc(-4.0, 4.0, 2.0, 0.0, std::f64::consts::TAU);
