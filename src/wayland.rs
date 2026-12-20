@@ -4,7 +4,7 @@ use std::{
     io::{self, Read},
     os::{
         fd::{AsFd, AsRawFd},
-        unix::net::UnixStream,
+        unix::{fs::FileExt, net::UnixStream},
     },
     ptr::NonNull,
     time::{Duration, Instant},
@@ -1412,25 +1412,20 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Host {
                 fd,
                 size,
             } if size <= 4 * 1024 * 1024 => {
-                let mut description = String::new();
-                if File::from(fd)
-                    .take(u64::from(size))
-                    .read_to_string(&mut description)
-                    .is_ok()
+                let mut bytes = vec![0; size as usize];
+                // The Wayland keymap FD can share an offset with another client.
+                if File::from(fd).read_exact_at(&mut bytes, 0).is_ok()
+                    && let Ok(description) = String::from_utf8(bytes)
                 {
-                    while description.ends_with('\0') {
-                        description.pop();
-                    }
-                    if !description.contains('\0') {
-                        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-                        state.xkb = xkb::Keymap::new_from_string(
-                            &context,
-                            description,
-                            xkb::KEYMAP_FORMAT_TEXT_V1,
-                            xkb::KEYMAP_COMPILE_NO_FLAGS,
-                        )
-                        .map(|keymap| xkb::State::new(&keymap));
-                    }
+                    let description = description.trim_end_matches('\0');
+                    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+                    state.xkb = xkb::Keymap::new_from_string(
+                        &context,
+                        description.to_owned(),
+                        xkb::KEYMAP_FORMAT_TEXT_V1,
+                        xkb::KEYMAP_COMPILE_NO_FLAGS,
+                    )
+                    .map(|keymap| xkb::State::new(&keymap));
                 }
             }
             wl_keyboard::Event::Enter { surface, .. } => {
