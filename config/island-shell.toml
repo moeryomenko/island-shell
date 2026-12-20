@@ -1,0 +1,13 @@
+[island]
+output = "auto"
+top_margin = 8
+
+[appearance]
+theme = "default"
+font_family = "sans-serif"
+neon_text = false
+reduced_motion = false
+high_contrast = false
+
+[calendar]
+files = []
