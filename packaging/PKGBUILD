@@ -1,15 +1,16 @@
 # Local packaging example. scripts/package-source fills the digest from the staged archive.
 pkgname=island-shell
 pkgver=0.1.0
-pkgrel=12
-pkgdesc='Native Wayland glass island with Linux controls'
+pkgrel=13
+pkgdesc='Native Wayland glass island, controls, and application launcher'
 arch=('x86_64')
 options=("!debug")
 license=('custom:local-build')
-depends=('cairo' 'dbus' 'glib2' 'libxkbcommon' 'noto-fonts' 'pango' 'wayland' 'vulkan-icd-loader')
+depends=('cairo' 'dbus' 'gdk-pixbuf2' 'glib2' 'libxkbcommon' 'noto-fonts' 'pango' 'wayland' 'vulkan-icd-loader')
 makedepends=('cargo' 'pkgconf')
 optdepends=(
   'mesa: EGL/OpenGL and Mesa software rendering'
+  'librsvg: SVG application icons in the launcher'
   'vulkan-radeon: Vulkan on AMD Radeon'
   'networkmanager: Wi-Fi and saved network control'
   'bluez: adapter power and paired device control'
