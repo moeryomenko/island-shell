@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Only fixture apps and virtual devices can see this compositor.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+app="$(realpath "${ISLAND_SHELL_BINARY:-${CARGO_TARGET_DIR:-target}/release/island-shell}")"
+out="${1:-artifacts/launcher-headless}"
+mkdir -p "$out"
+out="$(realpath "$out")"
+temp="$(mktemp -d)"
+sway_pid= launcher_pid= island_pid=
+cleanup() {
+    for pid in "$launcher_pid" "$island_pid" "$sway_pid"; do
+        if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    done
+    rm -rf -- "$temp"
+}
+trap cleanup EXIT
+
+unset DISPLAY WAYLAND_SOCKET WAYLAND_DISPLAY SWAYSOCK WLR_DRM_DEVICES HYPRLAND_INSTANCE_SIGNATURE
+# Save Vulkan manifest paths before isolating the XDG application catalogue.
+if [[ -z "${VK_DRIVER_FILES:-}${VK_ICD_FILENAMES:-}${VK_ADD_DRIVER_FILES:-}" ]]; then
+    IFS=: read -ra data_dirs <<< "${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    shopt -s nullglob
+    for data_dir in "${data_dirs[@]}"; do
+        for manifest in "$data_dir"/vulkan/icd.d/*.json; do
+            VK_ADD_DRIVER_FILES="${VK_ADD_DRIVER_FILES:+$VK_ADD_DRIVER_FILES:}$manifest"
+        done
+    done
+    shopt -u nullglob
+    export VK_ADD_DRIVER_FILES
+fi
+export XDG_RUNTIME_DIR="$temp" XDG_CONFIG_HOME="$temp/config" XDG_CONFIG_DIRS="$temp/system-config"
+export XDG_DATA_HOME="$temp/data" XDG_DATA_DIRS="$temp/system-data" XDG_CACHE_HOME="$temp/cache"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$temp/no-session-bus"
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$temp/no-system-bus"
+export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=gles2
+export WGPU_BACKEND=vulkan
+
+mkdir -p "$XDG_DATA_HOME/applications"
+touch_bin="$(command -v touch)"
+for name in Anchor Zebra; do
+    cat > "$XDG_DATA_HOME/applications/$name.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name Fixture
+Categories=Utility;
+Exec=$touch_bin "$temp/$name.launched"
+EOF
+done
+printf 'xwayland disable\nswaybg_command -\n' > "$temp/sway.conf"
+printf '[island]\nreserve_compact = true\nexclusive_zone = 36\n' > "$temp/island.toml"
+read -ra input_flags <<< "$(pkg-config --cflags --libs wayland-client xkbcommon)"
+"${CC:-cc}" -std=c17 -Wall -Wextra -Werror scripts/launcher-input.c -o "$temp/input" "${input_flags[@]}"
+sway -c "$temp/sway.conf" > "$out/sway.log" 2>&1 &
+sway_pid=$!
+for ((tries=0; tries<120; tries++)); do
+    shopt -s nullglob
+    sockets=("$temp"/sway-ipc.*.sock)
+    displays=("$temp"/wayland-[0-9])
+    shopt -u nullglob
+    if (( ${#sockets[@]} && ${#displays[@]} )); then break; fi
+    kill -0 "$sway_pid"
+    sleep 0.05
+done
+ipc="${sockets[0]}"
+export WAYLAND_DISPLAY="${displays[0]##*/}"
+output="$(swaymsg -s "$ipc" -t get_outputs -r | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["name"])')"
+swaymsg -s "$ipc" output "$output" scale 1.25 > "$out/output.log"
+output_geometry='import json,sys; r=json.load(sys.stdin)[0]["rect"]; print(r["width"],r["height"])'
+read -r width height < <(swaymsg -s "$ipc" -t get_outputs -r | python3 -c "$output_geometry")
+
+wait_for_log() {
+    local pid="$1" log="$2" pattern="$3"
+    for ((tries=0; tries<120; tries++)); do
+        if grep -Eq -- "$pattern" "$log"; then return 0; fi
+        if ! kill -0 "$pid" 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    tail -n 40 "$log" >&2
+    return 1
+}
+
+WAYLAND_DEBUG=client "$app" --fixture-wayland --config "$temp/island.toml" > "$out/island.log" 2>&1 &
+island_pid=$!
+wait_for_log "$island_pid" "$out/island.log" '\.set_exclusive_zone\([1-9][0-9]*\)'
+zone_before="$(grep '\.set_exclusive_zone(' "$out/island.log" | tail -n 1)"
+
+start_launcher() {
+    local trial="$1"
+    shift
+    local start_ms
+    start_ms="$(date +%s%3N)"
+    launcher_log="$out/$trial.log"
+    WAYLAND_DEBUG=client "$app" --launcher --diagnostics "$@" > "$launcher_log" 2>&1 &
+    launcher_pid=$!
+    wait_for_log "$launcher_pid" "$launcher_log" '\.attach\(wl_buffer'
+    printf '%s first buffer observed within %s ms\n' "$trial" "$(( $(date +%s%3N) - start_ms ))" | tee -a "$out/startup.log"
+    grep -q 'set_exclusive_zone(0)' "$launcher_log"
+    grep -q 'set_keyboard_interactivity(1)' "$launcher_log"
+    grep -q 'alpha=premultiplied .*scale=1\.25' "$launcher_log"
+}
+
+finish_launcher() {
+    for ((tries=0; tries<120; tries++)); do
+        if ! kill -0 "$launcher_pid" 2>/dev/null; then
+            wait "$launcher_pid"
+            launcher_pid=
+            return 0
+        fi
+        sleep 0.05
+    done
+    tail -n 40 "$launcher_log" >&2
+    return 1
+}
+
+: > "$out/startup.log"
+start_launcher search
+"$temp/input" key 44 28
+finish_launcher
+grep -q 'launcher opened Zebra Fixture' "$launcher_log"
+test -f "$temp/Zebra.launched"
+test ! -e "$temp/Anchor.launched"
+
+start_launcher navigation
+# Open the grid with Return, move right, then activate the second result.
+"$temp/input" key 28 106 28
+finish_launcher
+grep -q 'launcher opened Zebra Fixture' "$launcher_log"
+
+start_launcher pointer --browse
+launcher_width=$((width - 24))
+if ((launcher_width > 780)); then launcher_width=780; fi
+column_width=$(((launcher_width - 48) / 7))
+"$temp/input" click "$(((width - launcher_width) / 2 + 24 + column_width / 2))" 200 "$width" "$height"
+finish_launcher
+grep -q 'launcher opened Anchor Fixture' "$launcher_log"
+test -f "$temp/Anchor.launched"
+
+start_launcher escape
+"$temp/input" key 1
+finish_launcher
+if grep -q 'launcher opened' "$launcher_log"; then exit 1; fi
+test "$(grep '\.set_exclusive_zone(' "$out/island.log" | tail -n 1)" = "$zone_before"
+printf 'Launcher search, keyboard navigation, pointer launch, Escape and unchanged island reservation passed. Logs in %s\n' "$out"
