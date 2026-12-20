@@ -81,7 +81,7 @@ impl Bridge {
                             month,
                             config.calendar.files,
                         ),
-                        _ => bus::run(provider, input, sink, config.media.artwork_directories),
+                        _ => bus::run(provider, input, sink, config.media, change_notifier),
                     }
                 })
                 .context("starting a provider thread")?;

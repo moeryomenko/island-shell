@@ -161,7 +161,8 @@ fn a09_a10_isolated_mpris_lifecycle_timeout_and_commands() {
     let watch = subscribe(&client, Provider::Media).unwrap();
     let stop = AtomicBool::new(false);
     let (quit, first) = fake(address, name, true, true, false);
-    let mut adapter = Adapter::new(&client, Provider::Media, &[]);
+    let media = Media::default();
+    let mut adapter = Adapter::new(&client, Provider::Media, &media, None);
     let players = adapter.read_players().unwrap();
     assert_eq!(players.len(), 1);
     assert_eq!(players[0].artist, "Test artist");
@@ -489,7 +490,8 @@ fn a09_a10_isolated_network_and_bluetooth_roundtrip() {
     let stop = AtomicBool::new(false);
     let nw = LocalConnection::new_address(&address).unwrap();
     let watch = subscribe(&nw, Provider::Network).unwrap();
-    let net = Adapter::new(&nw, Provider::Network, &[]);
+    let media = Media::default();
+    let net = Adapter::new(&nw, Provider::Network, &media, None);
     let owner = net.owner(NM).unwrap().unwrap();
     let mut snap = net.read_network(&owner).unwrap();
     assert_eq!(snap.profiles[0].name, "Saved profile");
@@ -526,7 +528,7 @@ fn a09_a10_isolated_network_and_bluetooth_roundtrip() {
 
     let bc = LocalConnection::new_address(&address).unwrap();
     let watch = subscribe(&bc, Provider::Bluetooth).unwrap();
-    let bt = Adapter::new(&bc, Provider::Bluetooth, &[]);
+    let bt = Adapter::new(&bc, Provider::Bluetooth, &media, None);
     let owner = bt.owner(BLUEZ).unwrap().unwrap();
     let snap = bt.read_bluetooth(&owner).unwrap().unwrap();
     assert!(snap.powered);

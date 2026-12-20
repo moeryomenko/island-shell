@@ -151,6 +151,8 @@ pub struct Media {
     pub paused_grace_seconds: u64,
     pub preferred_players: Vec<String>,
     pub artwork_directories: Vec<PathBuf>,
+    pub fetch_remote_artwork: bool,
+    pub video_thumbnail_directories: Vec<PathBuf>,
 }
 
 impl Default for Media {
@@ -159,6 +161,8 @@ impl Default for Media {
             paused_grace_seconds: 20,
             preferred_players: Vec::new(),
             artwork_directories: Vec::new(),
+            fetch_remote_artwork: false,
+            video_thumbnail_directories: Vec::new(),
         }
     }
 }
@@ -205,6 +209,7 @@ impl Config {
                     .files
                     .iter_mut()
                     .chain(&mut config.media.artwork_directories)
+                    .chain(&mut config.media.video_thumbnail_directories)
                 {
                     if file.is_relative() {
                         *file = absolute_path
@@ -269,6 +274,10 @@ impl Config {
         ensure!(
             config.media.artwork_directories.len() <= 8,
             "media.artwork_directories accepts at most 8 local directories"
+        );
+        ensure!(
+            config.media.video_thumbnail_directories.len() <= 8,
+            "media.video_thumbnail_directories accepts at most 8 local directories"
         );
         ensure!(
             config.calendar.files.len() <= 16,

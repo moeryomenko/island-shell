@@ -18,6 +18,8 @@ optdepends=(
   'pipewire-pulse: PulseAudio-compatible endpoint for PipeWire'
   'wireplumber: wpctl fallback audio control'
   'upower: battery and charging status'
+  'curl: download MPRIS artwork over HTTPS'
+  'ffmpeg: generate covers for local mpv videos'
 )
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('REPLACE_WITH_SHA256')

@@ -1,12 +1,9 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    os::unix::net::UnixStream,
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -22,6 +19,7 @@ use dbus::{
 };
 
 use super::{Input, Sink, artwork};
+use crate::config::Media;
 use crate::model::{
     Battery, Bluetooth, Command, Device, Endpoint, Event, MediaKey, Network, Playback, Player,
     Provider, Status, WifiProfile, clean_label,
@@ -53,7 +51,7 @@ const MAX_ITEMS: usize = 32;
 
 type DBus<T> = Result<T, dbus::Error>;
 
-pub fn run(provider: Provider, mut input: Input, sink: Sink, artwork_directories: Vec<PathBuf>) {
+pub fn run(provider: Provider, mut input: Input, sink: Sink, media: Media, notifier: UnixStream) {
     let mut backoff = Duration::from_secs(1);
     loop {
         if !input.drain() {
@@ -67,7 +65,7 @@ pub fn run(provider: Provider, mut input: Input, sink: Sink, artwork_directories
         if let Ok(mut channel) = Channel::get_private(bus) {
             channel.set_watch_enabled(true);
             let bus = LocalConnection::from(channel);
-            let mut adapter = Adapter::new(&bus, provider, &artwork_directories);
+            let mut adapter = Adapter::new(&bus, provider, &media, Some(&notifier));
             if let Ok(watch) = subscribe(&bus, provider) {
                 backoff = Duration::from_secs(1);
                 adapter.refresh(&sink);
@@ -129,6 +127,10 @@ fn connected(
             let result = adapter.command(&request.command, watch, &input.stopping);
             adapter.refresh(sink);
             sink.complete(&request, result);
+        }
+        if adapter.covers.receive() {
+            adapter.refresh(sink);
+            changed_at = None;
         }
         if drained
             && input
@@ -379,20 +381,15 @@ struct Adapter<'a> {
     bluetooth: Option<Bluetooth>,
     battery: Option<Battery>,
     owner: Option<String>,
-    artwork_directories: &'a [PathBuf],
-    covers: BTreeMap<String, Cover>,
-}
-
-struct Cover {
-    uri: String,
-    cover: Option<Arc<crate::model::Artwork>>,
+    covers: artwork::Loader<'a>,
 }
 
 impl<'a> Adapter<'a> {
     fn new(
         bus: &'a LocalConnection,
         provider: Provider,
-        artwork_directories: &'a [PathBuf],
+        media: &'a Media,
+        notifier: Option<&'a UnixStream>,
     ) -> Self {
         Self {
             bus,
@@ -402,8 +399,7 @@ impl<'a> Adapter<'a> {
             bluetooth: None,
             battery: None,
             owner: None,
-            artwork_directories,
-            covers: BTreeMap::new(),
+            covers: artwork::Loader::new(media, notifier),
         }
     }
 
@@ -557,23 +553,12 @@ impl<'a> Adapter<'a> {
                 .filter(|r| r.is_finite())
                 .unwrap_or(1.0)
                 .clamp(-8.0, 8.0);
-            let artwork = if let Some(uri) = metadata
-                .and_then(|m| text(m, "mpris:artUrl"))
-                .filter(|uri| uri.len() <= 4096 && !self.artwork_directories.is_empty())
-            {
-                let cached = self.covers.entry(name.clone()).or_insert_with(|| Cover {
-                    uri: String::new(),
-                    cover: None,
-                });
-                if cached.uri != uri {
-                    cached.uri = uri.into();
-                    cached.cover = artwork::load(uri, self.artwork_directories);
-                }
-                cached.cover.clone()
-            } else {
-                self.covers.remove(&name);
-                None
-            };
+            let artwork = self.covers.update(
+                &name,
+                &owner,
+                metadata.and_then(|m| text(m, "mpris:artUrl")),
+                metadata.and_then(|m| text(m, "xesam:url")),
+            );
             let player = Player {
                 name: name.clone(),
                 target: Endpoint {
@@ -610,8 +595,7 @@ impl<'a> Adapter<'a> {
             next.insert(name, player);
         }
         self.players = next;
-        self.covers
-            .retain(|name, _| self.players.contains_key(name));
+        self.covers.schedule(|name| self.players.contains_key(name));
         Ok(self.players.values().cloned().collect())
     }
 

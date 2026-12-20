@@ -9,5 +9,10 @@ neon_text = false
 reduced_motion = false
 high_contrast = false
 
+[media]
+artwork_directories = []
+fetch_remote_artwork = false
+video_thumbnail_directories = []
+
 [calendar]
 files = []

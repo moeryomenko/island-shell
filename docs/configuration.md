@@ -26,6 +26,8 @@ Use the defaults or start from [the example](../config/island-shell.toml). An un
 | `media.paused_grace_seconds` | 20 | Keep paused media visible for 0–600 seconds |
 | `media.preferred_players` | `[]` | Ordered full MPRIS bus names, such as `org.mpris.MediaPlayer2.spotify` |
 | `media.artwork_directories` | `[]` | Up to eight local directories, with paths relative to the config file accepted |
+| `media.fetch_remote_artwork` | false | Fetch HTTPS artwork advertised by the player. Requires `curl`. |
+| `media.video_thumbnail_directories` | `[]` | Up to eight local directories where mpv can use a video frame as its cover. Relative paths are accepted. Requires `ffmpeg` and `timeout` from GNU Coreutils. |
 | `calendar.files` | `[]` | Up to 16 local ICS files, with paths relative to the config file accepted |
 | `audio.max_volume` | 1.0 | Slider maximum, 0.2–1.5 of normal output volume |
 
@@ -37,4 +39,8 @@ Files are limited to 512 KiB each and 512 events per file. The view reports erro
 
 ## Artwork policy
 
-The default renders a local note icon. An enabled allowlist accepts only local hostless `file:///` paths inside a configured artwork directory. It supports PNG and JPEG files up to 1 MiB and 512 by 512 decoded pixels. A file is opened beneath a configured root using Linux `openat2` and must be regular. Symlinks beneath the root, traversal, remote schemes, unknown formats and decode errors use the placeholder. The normal preview is resized to at most 96 by 96 pixels. Cache entries are keyed by player and URI until media changes or disappears.
+The shell uses the player's MPRIS artwork URL. PNG and JPEG artwork is limited to 1 MiB and 2048 by 2048 decoded pixels. Local files must be inside `artwork_directories`. For Firefox artwork, add the `firefox-mpris` directory from the path printed by `playerctl --player=firefox metadata mpris:artUrl` while a track is playing. With `fetch_remote_artwork = true`, the shell contacts the HTTPS server in the player's artwork URL. HTTPS downloads are limited to four seconds and three redirects.
+
+When mpv advertises a local video through MPRIS and artwork is unavailable, the shell can use a frame from the video. Add the directory containing the video to `video_thumbnail_directories` and install the mpv MPRIS plugin if the player is missing from the island. Videos use an already-open file descriptor and the frame extraction runs for at most five seconds. Local artwork and video paths must be hostless `file:///` URIs for regular files. Symlinks beneath the configured roots and paths that traverse outside them are rejected.
+
+The preview fits within 96 by 96 pixels. The shell uses the note icon while loading and when no cover is available. Cover results are cached while the same player owns the corresponding artwork or video URL.
