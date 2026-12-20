@@ -250,6 +250,7 @@ pub fn run(config: Config, options: Options) -> Result<()> {
         clock: now,
         clock_timer: ClockTimer::new().ok(),
         progress_due: None,
+        playback_due: None,
         stop: false,
     };
     globals.contents().with_list(|list| {
@@ -350,10 +351,17 @@ pub fn run(config: Config, options: Options) -> Result<()> {
             .and_then(|w| w.closed)
             .map(|closed| closed + CLOSED_GRACE);
         let clock_deadline = host.launcher.is_none().then_some(host.clock);
-        let next = [host.retry, host.leave, clock_deadline, closed_deadline]
-            .into_iter()
-            .flatten()
-            .min();
+        let playback_deadline = host.frame_ready().then_some(host.playback_due).flatten();
+        let next = [
+            host.retry,
+            host.leave,
+            clock_deadline,
+            closed_deadline,
+            playback_deadline,
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         let timeout = next.map_or(-1, |next| {
             next.saturating_duration_since(Instant::now())
                 .as_millis()
@@ -493,6 +501,7 @@ struct Host {
     clock: Instant,
     clock_timer: Option<ClockTimer>,
     progress_due: Option<Instant>,
+    playback_due: Option<Instant>,
     stop: bool,
 }
 
@@ -739,16 +748,21 @@ impl Host {
         Ok(())
     }
 
-    fn can_render(&self) -> bool {
+    fn frame_ready(&self) -> bool {
         self.retry.is_none()
             && self
                 .window
                 .as_ref()
                 .is_some_and(|w| w.closed.is_none() && w.configured.is_some() && !w.awaiting_frame)
+    }
+
+    fn can_render(&self) -> bool {
+        self.frame_ready()
             && (self.dirty
                 || self.motion.moving()
                 || self.light.moving()
-                || self.press_light.moving())
+                || self.press_light.moving()
+                || self.playback_due.is_some_and(|due| due <= Instant::now()))
     }
 
     fn render(&mut self, conn: &Connection, qh: &QueueHandle<Self>) -> Result<()> {
@@ -953,6 +967,16 @@ impl Host {
         }
         self.views = views;
         let open = self.model.panel != Panel::Closed;
+        let active_view = if open {
+            &self.views.panel
+        } else {
+            &self.views.compact
+        };
+        if self.playback_due.is_none_or(|due| due <= now) || !active_view.animates_playback() {
+            self.playback_due = active_view
+                .animates_playback()
+                .then_some(now + view::PLAYBACK_FRAME);
+        }
         let zone = self.model.exclusive_zone(logical);
         // Keep the previous reserve until a shrinking compact island has finished animating.
         if zone != window.exclusive_zone

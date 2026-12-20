@@ -32,7 +32,7 @@ enum Icon {
     Next,
     SkipBack,
     SkipForward,
-    PlaybackMark,
+    PlaybackMark(Option<u8>),
     Play,
     Pause,
     Wifi,
@@ -104,6 +104,12 @@ pub struct View {
 }
 
 impl View {
+    pub fn animates_playback(&self) -> bool {
+        self.draws
+            .iter()
+            .any(|draw| matches!(draw, Draw::Icon(_, Icon::PlaybackMark(Some(_)), _)))
+    }
+
     fn control_color(&self, [r, g, b, a]: [f64; 4]) -> [f64; 4] {
         if self.theme == Theme::Default {
             [r, g, b, a]
@@ -517,7 +523,7 @@ fn compact(model: &Model, size: [f32; 2]) -> View {
         }
         let playback = Rect::new(r.x + r.w - 36.0, r.y, 30.0, r.h);
         let icon = if player.playback == Playback::Playing {
-            Icon::PlaybackMark
+            playback_mark(model, player, Panel::Closed)
         } else {
             Icon::Play
         };
@@ -769,6 +775,16 @@ fn track_time(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+pub const PLAYBACK_FRAME: std::time::Duration = std::time::Duration::from_millis(40);
+
+fn playback_mark(model: &Model, player: &Player, visible_on: Panel) -> Icon {
+    let phase = (model.panel == visible_on && !model.config.appearance.reduced_motion).then(|| {
+        let elapsed = model.now.saturating_duration_since(player.activity);
+        ((elapsed.as_millis() / PLAYBACK_FRAME.as_millis()) % 24) as u8
+    });
+    Icon::PlaybackMark(phase)
+}
+
 fn media_panel(mut view: View, model: &Model, r: Rect) -> View {
     let vertical = r.h / 164.0;
     let y = |offset| r.y + offset * vertical;
@@ -811,7 +827,7 @@ fn media_panel(mut view: View, model: &Model, r: Rect) -> View {
         if player.playback == Playback::Playing {
             view.draws.push(Draw::Icon(
                 Rect::new(right - 39.0, y(40.0), 24.0, 20.0 * vertical),
-                Icon::PlaybackMark,
+                playback_mark(model, player, Panel::Media),
                 WARM,
             ));
         }
@@ -1914,8 +1930,17 @@ fn draw_icon(c: &Cairo, r: Rect, icon: Icon, color: [f64; 4]) -> Result<()> {
             }
             c.fill()?;
         }
-        Icon::PlaybackMark => {
-            for (x, height) in [(-7.0, 2.0), (-3.5, 5.2), (0.0, 3.2), (3.5, 4.5), (7.0, 2.5)] {
+        Icon::PlaybackMark(phase) => {
+            for (index, (x, resting)) in
+                [(-7.0, 2.0), (-3.5, 5.2), (0.0, 3.2), (3.5, 4.5), (7.0, 2.5)]
+                    .into_iter()
+                    .enumerate()
+            {
+                let height = phase.map_or(resting, |step| {
+                    let angle = f64::from(step) * std::f64::consts::TAU / 24.0;
+                    let wave = (angle * (1 + index % 2) as f64 + index as f64 * 1.7).sin();
+                    1.5 + (resting * 0.6 + 0.8) * (1.0 + wave) * 0.5
+                });
                 line(&[(x, -height), (x, height)]);
             }
         }
@@ -1992,6 +2017,45 @@ mod tests {
         geometry::{Motion, pixels},
     };
     use chrono::{Local, TimeZone};
+
+    #[test]
+    fn playback_bars_animate_only_in_the_visible_playing_view() {
+        let mut config = Config::default();
+        config.appearance.theme = Theme::Black;
+        let mut model = demo::fixture(
+            config,
+            State::Media,
+            Local.with_ymd_and_hms(2026, 3, 20, 9, 41, 0).unwrap(),
+        );
+        let size = [468.0, 572.0];
+        let compact = build(&model, size).compact;
+        assert!(compact.animates_playback());
+        model.now += PLAYBACK_FRAME;
+        assert_ne!(compact, build(&model, size).compact);
+
+        model.act(Action::Toggle, 0.0);
+        let views = build(&model, size);
+        assert!(!views.compact.animates_playback());
+        assert!(views.panel.animates_playback());
+        model.now += PLAYBACK_FRAME;
+        assert_ne!(views.panel, build(&model, size).panel);
+
+        model.config.appearance.reduced_motion = true;
+        let panel = build(&model, size).panel;
+        assert!(!panel.animates_playback());
+        model.now += PLAYBACK_FRAME;
+        assert_eq!(panel, build(&model, size).panel);
+
+        model.config.appearance.reduced_motion = false;
+        let mut player = model.panel_player().unwrap().clone();
+        player.playback = Playback::Paused;
+        model.notify(crate::model::Event::Players(
+            crate::model::Status::Available(vec![player]),
+        ));
+        assert!(!build(&model, size).panel.animates_playback());
+        model.act(Action::Toggle, 0.0);
+        assert!(!build(&model, size).compact.animates_playback());
+    }
 
     #[test]
     fn control_center_uses_charcoal_tiles_in_dark_themes() {

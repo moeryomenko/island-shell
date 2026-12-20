@@ -19,7 +19,7 @@ Use the defaults or start from [the example](../config/island-shell.toml). An un
 | `appearance.theme` | `default` | Set to `dark` for smoky charcoal glass or `black` for a nearly opaque surface and a compact media player. In `black`, clicking the island during playback opens the player. Its Controls button opens the system overview. |
 | `appearance.tint_opacity` | 0.34 for `default`, 0.83 for `dark`, 0.95 for `black` | Optional base alpha override, 0.15–0.95 |
 | `appearance.bevel`, `rim` | 8, 1 | Logical pixels, 1–16 and 0.5–3 |
-| `appearance.reduced_motion` | false | Snap geometry and light changes to their targets |
+| `appearance.reduced_motion` | false | Snap geometry and light changes to their targets and use a static playback indicator |
 | `appearance.high_contrast` | false | Increase body opacity for legibility |
 | `clock.format`, `date_format`, `full_date_format` | `%H:%M`, `%a, %b %d`, `%A, %B %e` | Chrono strftime patterns. Formats that show seconds refresh at most once per second. |
 | `clock.week_start` | `monday` | `monday` or `sunday` |
