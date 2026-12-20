@@ -11,6 +11,7 @@ The Cargo package contains one executable. Run it with the native Wayland host o
 | `wayland` | Layer role, output/seat lifecycle, configuration, input, event scheduling and graphics presentation |
 | `render` | wgpu device, content textures, WGSL material, synthetic blur mips, readback and optional timing queries |
 | `services` | Event-driven Linux adapters, bounded storage and asynchronous I/O relative to the UI |
+| `launcher` | GIO application catalogue, search ranking, icon cache and keyboard/pointer grid state |
 | `demo` | Scripted provider snapshots, offscreen CLI, PNG capture and timing workloads |
 
 ## State and frame ownership
@@ -22,6 +23,10 @@ The Wayland thread owns the surface, render submission, motion and model. Poll c
 Versioned Wayland client bindings implement the protocols directly. This keeps role, input region and buffer commits explicit and avoids constructing an xdg-toplevel. A native poll loop keeps scheduling and socket ownership local. libxkbcommon interprets keymaps from the compositor. Pango/HarfBuzz/Cairo handle shaping, fallback and rasterization without a widget toolkit. Two reusable GPU content planes retain shaped content while geometry and lighting animate. A plane is rerasterized and uploaded when its visual content changes. This trades the efficiency of incremental glyph-atlas updates on text changes for a small implementation and a direct clipping contract.
 
 The wgpu surface lifetime is bounded by the owning `Window`, with renderer, swapchain and device released before the Wayland proxies. The Wayland connection outlives the window. Raw Wayland handles are borrowed by the Vulkan surface. Each Cairo/Pango bridge call borrows a live synchronous Cairo context and retains Pango's returned layout. The remaining FFI invokes poll, timerfd and nonblocking subprocess pipe options with owned descriptors.
+
+## Launcher lifetime
+
+Launcher mode runs as a short-lived second process with its own exclusive keyboard layer and no reserved screen space. It uses the same Wayland host and GPU content plane, without starting the island's provider workers. The catalogue is a snapshot of visible GIO applications. Search ranks display name matches ahead of metadata matches and passes the selected desktop entry to GIO for launch. Icon paths and decoded GdkPixbuf images are cached for the lifetime of the launcher. Missing theme icons use built-in category glyphs.
 
 ## Provider lifetime
 

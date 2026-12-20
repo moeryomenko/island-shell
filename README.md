@@ -6,7 +6,7 @@ Island Shell is a native Rust layer-shell client for Linux and Hyprland. A float
 
 ## Build and run
 
-Use Rust 1.100.1, Cargo, pkgconf, libwayland, libxkbcommon, D-Bus, Pango and Cairo. On Arch these libraries are available as `wayland`, `libxkbcommon`, `dbus`, `pango` and `cairo`. Use a Vulkan driver that supports transparent Wayland presentation. For AMD this is usually Mesa RADV from `vulkan-radeon`. Install a font family with the scripts you need, such as Noto.
+Use Rust 1.100.1, Cargo, pkgconf, libwayland, libxkbcommon, D-Bus, Pango, Cairo, GIO and GdkPixbuf. On Arch these libraries are available as `wayland`, `libxkbcommon`, `dbus`, `pango`, `cairo`, `glib2` and `gdk-pixbuf2`. Use a Vulkan driver that supports transparent Wayland presentation. For AMD this is usually Mesa RADV from `vulkan-radeon`. Install a font family with the scripts you need, such as Noto.
 
 ```sh
 cargo build --locked --release
@@ -18,11 +18,18 @@ Launch from a Hyprland terminal and stop with Ctrl+C. The application uses built
 
 Click the clock or open header to toggle the panel. In the control center, the round Network and Bluetooth buttons toggle their radios, while the labels beside them open details. The media tile includes playback and seeking when supported, and the Sound tile groups mute and volume. Tab and Shift-Tab move between visible controls when the island has keyboard focus. Enter or Space activates a button. Arrow keys move sliders or scroll, Page Up and Page Down scroll farther, and Escape collapses the panel. Use the system network and Bluetooth managers for new credentials and first-time pairing.
 
+## Application launcher
+
+Run `island-shell --launcher` from your Wayland session. Type to filter installed apps, or open the full grid with the grid button, Down, or Enter. Run `island-shell --launcher --browse` to open the grid directly.
+
+Use the arrow keys to select an app, Enter to launch it, Tab or Shift-Tab to switch categories, and Escape to close. Page Up and Page Down move by a screenful. A mouse click can select a category or launch an app. GIO respects desktop-entry visibility and launches the original entry. The launcher uses the configured island output and reserves no space.
+
 ## Preview without a compositor
 
 ```sh
 target/release/island-shell --demo --state overview --scene dark --png island-demo.png
 target/release/island-shell --demo --state network --scale 1.25 --scene light --viewport 320x410 --png island-detail.png
+target/release/island-shell --launcher --browse --demo --scene alpha --png launcher.png
 scripts/demo
 scripts/validate --private-bus
 ```

@@ -27,6 +27,8 @@ The layer reserves no space by default. I/O is limited to the visible island. Ou
 
 Run `scripts/wayland-headless` after a release build when Sway 1.12, Python and a Vulkan render node are available. It uses two virtual outputs, a temporary runtime directory, a private IPC socket and fixture providers. It exercises configure, premultiplied alpha, fractional resize, output transfer and clean shutdown in a separate compositor without a desktop window. The optional second argument is the idle sampling time in seconds. [wlroots headless backend](https://github.com/swaywm/wlroots/blob/master/docs/env_vars.md)
 
+Run `scripts/launcher-headless` for the launcher input and launch test. The script starts a private Sway compositor, builds a Wayland virtual-input test client with a C compiler, and restricts application discovery to two fixture desktop entries. It checks keyboard search, grid navigation, pointer launch, Escape and the running island's exclusive zone. A Vulkan render adapter is required.
+
 ## Manual acceptance
 
 Run the following checks on an authorized Wayland test session. Start with

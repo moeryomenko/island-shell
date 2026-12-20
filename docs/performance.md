@@ -33,11 +33,14 @@ The first attached buffer was observed within 131 ms using a polling check with 
 
 ## Reproduction and resource accounting
 
+The launcher attached its first buffer within 54–105 ms across four warm runs on Radeon Vulkan in headless Sway at 1.25× scale. The test samples startup in 50 ms intervals. It uses two fixture desktop entries and measures startup to buffer submission.
+
 ```sh
 cargo build --locked --release
 WGPU_BACKEND=vulkan scripts/benchmark artifacts/benchmark-vulkan-final
 WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1 scripts/benchmark artifacts/benchmark-gl 1800
 scripts/wayland-headless artifacts/wayland-headless 180
+scripts/launcher-headless artifacts/launcher-headless
 ```
 
 The nominal 468×572 target contains approximately 1.02 MiB per four-channel plane at scale 1 and 4.08 MiB at scale 2. Two content planes are retained. The headless benchmark also has one output texture, a padded readback buffer and, in texture mode, an approximately 1.33× mip chain. Driver allocation and native swapchain overhead are additional. Per-frame data, adapter information and external process timings are under `artifacts/benchmark-vulkan-final/`. The native protocol trace and idle logs are under `artifacts/wayland-headless/`. A repeat with the final binary and a fresh XDG cache observed the first buffer within 129 ms and zero callbacks across a 2.02-second interval between minute ticks. The final unstripped executable SHA-256 is `2ccef1ea154545c16627789696d93c2da9d3bc5f8a95c14d10150bd717f80fd0`.
