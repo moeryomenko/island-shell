@@ -22,7 +22,7 @@ Click the clock or open header to toggle the panel. In the control center, the r
 
 Run `island-shell --launcher` from your Wayland session. Type to filter installed apps, or open the full grid with the grid button, Down, or Enter. Run `island-shell --launcher --browse` to open the grid directly.
 
-Use the arrow keys to select an app, Enter to launch it, Tab or Shift-Tab to switch categories, and Escape to close. Page Up and Page Down move by a screenful. A mouse click can select a category or launch an app. GIO respects desktop-entry visibility and launches the original entry. The launcher uses the configured island output and reserves no space.
+Use the arrow keys to select an app, Enter to launch it, Tab or Shift-Tab to switch categories, and Escape to close. Page Up and Page Down move by a screenful. A mouse click can select a category or launch an app. GIO respects desktop-entry visibility and launches the original entry. The launcher opens in the center of the configured island output and reserves no space.
 
 ## Preview without a compositor
 

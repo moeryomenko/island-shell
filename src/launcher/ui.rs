@@ -194,7 +194,18 @@ impl Launcher {
     pub fn layout(&self, size: [f32; 2]) -> Layout {
         let width = (size[0] - 16.0).max(0.0);
         let show_grid = self.shows_results();
-        let search = Rect::new(8.0, 5.0, width - if show_grid { 49.0 } else { 107.0 }, 52.0);
+        let search_height = 52.0;
+        let search_y = if show_grid {
+            5.0
+        } else {
+            ((size[1] - search_height) / 2.0).max(0.0)
+        };
+        let search = Rect::new(
+            8.0,
+            search_y,
+            width - if show_grid { 49.0 } else { 107.0 },
+            search_height,
+        );
         let close = Rect::new(size[0] - 50.0, search.y, 42.0, search.h);
         let browse = if show_grid {
             Rect::default()
@@ -212,7 +223,7 @@ impl Launcher {
             search.x,
             search.y,
             width,
-            (size[1] - 12.0).max(0.0),
+            (size[1] - 10.0).max(0.0),
         ));
         let inset = 16.0;
         let inside = (results.w - inset * 2.0).max(1.0);
@@ -290,9 +301,13 @@ mod tests {
     fn grid_hit_testing_and_selection_follow_the_viewport() {
         let mut launcher = Launcher::new(Catalogue::fixture());
         let size = [296.0, 354.0];
-        assert!(launcher.layout(size).apps.is_empty());
+        let layout = launcher.layout(size);
+        assert!(layout.apps.is_empty());
+        assert_eq!(layout.search.y + layout.search.h / 2.0, size[1] / 2.0);
         launcher.browse();
         let layout = launcher.layout(size);
+        let panel = layout.panel.unwrap();
+        assert_eq!(panel.y + panel.h / 2.0, size[1] / 2.0);
         let (cell, result) = layout.apps[0];
         assert_eq!(
             layout.hit([cell.x + 8.0, cell.y + 8.0]),

@@ -96,7 +96,8 @@ start_launcher() {
     launcher_pid=$!
     wait_for_log "$launcher_pid" "$launcher_log" '\.attach\(wl_buffer'
     printf '%s first buffer observed within %s ms\n' "$trial" "$(( $(date +%s%3N) - start_ms ))" | tee -a "$out/startup.log"
-    grep -q 'set_exclusive_zone(0)' "$launcher_log"
+    grep -q 'set_anchor(0)' "$launcher_log"
+    grep -q 'set_exclusive_zone(-1)' "$launcher_log"
     grep -q 'set_keyboard_interactivity(1)' "$launcher_log"
     grep -q 'alpha=premultiplied .*scale=1\.25' "$launcher_log"
 }
@@ -131,8 +132,11 @@ grep -q 'launcher opened Zebra Fixture' "$launcher_log"
 start_launcher pointer --browse
 launcher_width=$((width - 24))
 if ((launcher_width > 780)); then launcher_width=780; fi
+launcher_height=$((height - 96))
+if ((launcher_height > 510)); then launcher_height=510; fi
 column_width=$(((launcher_width - 48) / 7))
-"$temp/input" click "$(((width - launcher_width) / 2 + 24 + column_width / 2))" 200 "$width" "$height"
+"$temp/input" click "$(((width - launcher_width) / 2 + 24 + column_width / 2))" \
+    "$(((height - launcher_height) / 2 + 162))" "$width" "$height"
 finish_launcher
 grep -q 'launcher opened Anchor Fixture' "$launcher_log"
 test -f "$temp/Anchor.launched"

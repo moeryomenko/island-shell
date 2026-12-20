@@ -692,16 +692,14 @@ impl Host {
             token,
         );
         role.set_size(wanted[0], wanted[1]);
-        role.set_anchor(layer::Anchor::Top);
-        let margin = if is_launcher {
-            38
-        } else {
-            self.model.config.island.body_top_margin() as i32 - PADDING as i32
-        };
-        role.set_margin(margin, 0, 0, 0);
         let exclusive_zone = if is_launcher {
-            0
+            role.set_anchor(layer::Anchor::empty());
+            // Center on the output, including any space reserved by panels.
+            -1
         } else {
+            role.set_anchor(layer::Anchor::Top);
+            let margin = self.model.config.island.body_top_margin() as i32 - PADDING as i32;
+            role.set_margin(margin, 0, 0, 0);
             self.model.exclusive_zone(wanted.map(|side| side as f32))
         };
         role.set_exclusive_zone(exclusive_zone);
