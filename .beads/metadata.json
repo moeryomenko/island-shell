@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "island",
+  "project_id": "a1b0829f-98d2-438b-abb2-c3e6afa84b3a"
+}
